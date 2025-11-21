@@ -1,0 +1,351 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceDot } from 'recharts';
+import { Beaker, Thermometer, ArrowDown, Droplets, Wind, RotateCcw } from 'lucide-react';
+
+const VaporPressureSim = () => {
+  // Constants
+  const R = 8.314; // Gas constant J/(mol*K) -> L*kPa/(mol*K)
+
+  // Initial State (Attempting to match the problem's likely parameters approx.)
+  // From problem: 25C -> 38.8kPa. P_sat(25) ~ 3.2kPa. P_N2 ~ 35.6kPa.
+  // n_N2 = PV/RT = 35.6 * 8.3 / (8.314 * 298) ~= 0.119 mol
+  // Let's set defaults close to this.
+  const DEFAULT_VOL = 8.3;
+  const DEFAULT_N2_MOL = 0.12;
+  const DEFAULT_H2O_MOL = 0.05; // Arbitrary start, allows user to play
+  
+  const [volume, setVolume] = useState(DEFAULT_VOL);
+  const [molN2, setMolN2] = useState(DEFAULT_N2_MOL);
+  const [molH2O, setMolH2O] = useState(DEFAULT_H2O_MOL);
+  const [temperature, setTemperature] = useState(25);
+
+  // Antoine Equation for Water Vapor Pressure (kPa)
+  // log10(P) = A - B / (T + C)
+  // P in mmHg -> convert to kPa
+  // Constants for water (0-100C range approx)
+  const calcSatVaporPressure = (tempC) => {
+    const A = 8.07131;
+    const B = 1730.63;
+    const C = 233.426;
+    const p_mmHg = Math.pow(10, A - (B / (C + tempC)));
+    const p_kPa = p_mmHg * 0.133322;
+    return p_kPa;
+  };
+
+  // Calculate state for a given temperature
+  const calculateState = (tempC, v, nN2, nH2O) => {
+    const tempK = tempC + 273.15;
+    
+    // 1. Partial Pressure of N2 (Always gas)
+    // PV = nRT -> P = nRT / V
+    const pN2 = (nN2 * R * tempK) / v;
+
+    // 2. Saturation Vapor Pressure of Water
+    const pSat = calcSatVaporPressure(tempC);
+
+    // 3. Partial Pressure of H2O (Assuming all gas)
+    const pH2O_ideal = (nH2O * R * tempK) / v;
+
+    // 4. Determine actual state
+    let pH2O_actual = 0;
+    let liquidH2O_mol = 0;
+    let isSaturated = false;
+
+    if (pH2O_ideal > pSat) {
+      // Saturated (Liquid exists)
+      pH2O_actual = pSat;
+      isSaturated = true;
+      // Calculate moles of gas phase water: n = PV/RT
+      const nH2O_gas = (pSat * v) / (R * tempK);
+      liquidH2O_mol = Math.max(0, nH2O - nH2O_gas);
+    } else {
+      // All gas (No liquid)
+      pH2O_actual = pH2O_ideal;
+      isSaturated = false;
+      liquidH2O_mol = 0;
+    }
+
+    const pTotal = pN2 + pH2O_actual;
+
+    return {
+      temp: tempC,
+      pTotal,
+      pN2,
+      pH2O: pH2O_actual,
+      pSat,
+      isSaturated,
+      liquidH2O_mol
+    };
+  };
+
+  // Current State
+  const currentState = calculateState(temperature, volume, molN2, molH2O);
+
+  // Data for Graph (Sweep from 0C to 100C)
+  const graphData = useMemo(() => {
+    const data = [];
+    for (let t = 0; t <= 100; t += 2) {
+      const state = calculateState(t, volume, molN2, molH2O);
+      data.push({
+        temp: t,
+        全圧: parseFloat(state.pTotal.toFixed(1)),
+        窒素分圧: parseFloat(state.pN2.toFixed(1)),
+        水蒸気圧: parseFloat(state.pH2O.toFixed(1)),
+        飽和蒸気圧: parseFloat(state.pSat.toFixed(1)), // Reference
+        isSaturated: state.isSaturated
+      });
+    }
+    return data;
+  }, [volume, molN2, molH2O]);
+
+  // Find the point where water disappears (approx)
+  const saturationPoint = useMemo(() => {
+    return graphData.find((d, i) => {
+      if (i === 0) return false;
+      // Point where it transitions from saturated to not saturated
+      return graphData[i-1].isSaturated && !d.isSaturated;
+    });
+  }, [graphData]);
+
+
+  // Handler to reset to "Problem-like" values
+  const resetToProblem = () => {
+    setVolume(8.3);
+    setMolN2(0.12); // Approx calculated from table 25C
+    setMolH2O(0.04); // Adjusted to make liquid disappear around a realistic temp for the problem
+    setTemperature(25);
+  };
+
+  return (
+    <div className="flex flex-col min-h-screen bg-slate-50 p-4 font-sans text-slate-800">
+      <header className="mb-6 text-center">
+        <h1 className="text-2xl font-bold text-blue-700 flex items-center justify-center gap-2">
+          <Beaker className="w-8 h-8" />
+          気液平衡シミュレーター
+        </h1>
+        <p className="text-sm text-slate-500 mt-1">混合気体の圧力と温度の関係（シャルルの法則・蒸気圧）</p>
+      </header>
+
+      <main className="grid grid-cols-1 lg:grid-cols-3 gap-6 max-w-6xl mx-auto w-full">
+        
+        {/* Left Column: Controls & Visuals */}
+        <div className="flex flex-col gap-6 order-2 lg:order-1">
+          
+          {/* Controls */}
+          <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+            <div className="flex justify-between items-center mb-4">
+              <h2 className="font-bold text-lg flex items-center gap-2">
+                <RotateCcw className="w-5 h-5 text-slate-400 cursor-pointer hover:text-blue-500 transition-colors" onClick={resetToProblem} title="初期設定に戻す" />
+                条件設定
+              </h2>
+              <button onClick={resetToProblem} className="text-xs bg-slate-100 hover:bg-slate-200 px-2 py-1 rounded text-slate-600">
+                問題の設定にリセット
+              </button>
+            </div>
+
+            <div className="space-y-6">
+              <div>
+                <label className="flex justify-between text-sm font-medium mb-1">
+                  <span className="flex items-center gap-1"><Thermometer className="w-4 h-4"/> 温度</span>
+                  <span>{temperature} ℃</span>
+                </label>
+                <input 
+                  type="range" min="0" max="100" step="1" 
+                  value={temperature} onChange={(e) => setTemperature(Number(e.target.value))}
+                  className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-red-500"
+                />
+              </div>
+
+              <div>
+                <label className="flex justify-between text-sm font-medium mb-1">
+                  <span>容器の体積</span>
+                  <span>{volume} L</span>
+                </label>
+                <input 
+                  type="range" min="1" max="20" step="0.1" 
+                  value={volume} onChange={(e) => setVolume(Number(e.target.value))}
+                  className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="flex justify-between text-sm font-medium mb-1">
+                  <span className="flex items-center gap-1"><Wind className="w-4 h-4 text-green-600"/> 窒素 (N₂)</span>
+                  <span>{molN2} mol</span>
+                </label>
+                <input 
+                  type="range" min="0.01" max="0.5" step="0.01" 
+                  value={molN2} onChange={(e) => setMolN2(Number(e.target.value))}
+                  className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-green-500"
+                />
+              </div>
+
+              <div>
+                <label className="flex justify-between text-sm font-medium mb-1">
+                  <span className="flex items-center gap-1"><Droplets className="w-4 h-4 text-blue-500"/> 水 (H₂O)</span>
+                  <span>{molH2O} mol</span>
+                </label>
+                <input 
+                  type="range" min="0.01" max="0.2" step="0.01" 
+                  value={molH2O} onChange={(e) => setMolH2O(Number(e.target.value))}
+                  className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-400"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Container Visualization */}
+          <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200 flex flex-col items-center justify-center min-h-[250px]">
+            <h3 className="text-sm font-bold text-slate-500 mb-4 self-start">容器内部のイメージ</h3>
+            
+            <div className="relative w-40 h-52 border-4 border-slate-400 rounded-lg bg-white overflow-hidden shadow-inner">
+              {/* Gas Particles (Random Dots) - Simplified Visual */}
+              <div className="absolute inset-0 p-2">
+                {Array.from({ length: 15 }).map((_, i) => (
+                  <div key={`n2-${i}`} className="absolute w-2 h-2 rounded-full bg-green-500 opacity-60 animate-bounce" 
+                       style={{ 
+                         top: `${Math.random() * 80}%`, 
+                         left: `${Math.random() * 90}%`,
+                         animationDuration: `${1 + Math.random()}s`
+                       }} 
+                  />
+                ))}
+                {/* Water Gas Particles */}
+                {Array.from({ length: Math.min(20, Math.floor(currentState.pH2O * 0.5)) }).map((_, i) => (
+                  <div key={`h2o-gas-${i}`} className="absolute w-1.5 h-1.5 rounded-full bg-blue-400 opacity-60 animate-pulse" 
+                       style={{ 
+                         top: `${Math.random() * 80}%`, 
+                         left: `${Math.random() * 90}%`,
+                         animationDuration: `${0.5 + Math.random()}s`
+                       }} 
+                  />
+                ))}
+              </div>
+
+              {/* Liquid Water */}
+              <div 
+                className="absolute bottom-0 left-0 right-0 bg-blue-500 bg-opacity-80 transition-all duration-500 ease-in-out flex items-center justify-center"
+                style={{ height: `${Math.min(90, currentState.liquidH2O_mol * 1000)}%` }} // Scaling for visual
+              >
+                 {currentState.liquidH2O_mol > 0.001 && <span className="text-white text-xs font-bold drop-shadow-md">液体の水</span>}
+              </div>
+              
+              {/* Info Overlay */}
+              <div className="absolute top-1 right-1 bg-white/80 px-1 rounded text-xs text-slate-600 font-mono border border-slate-200">
+                {volume}L
+              </div>
+            </div>
+
+            <div className="mt-4 text-center">
+              <p className={`text-lg font-bold ${currentState.isSaturated ? 'text-blue-600' : 'text-orange-600'}`}>
+                {currentState.isSaturated ? '気液平衡 (液体あり)' : 'すべて気体'}
+              </p>
+              {currentState.isSaturated && (
+                <p className="text-xs text-slate-500">
+                  液体の水: {currentState.liquidH2O_mol.toFixed(3)} mol
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Right Column: Graphs & Data */}
+        <div className="col-span-1 lg:col-span-2 flex flex-col gap-6 order-1 lg:order-2">
+          
+          {/* Main Graph */}
+          <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-200 flex-1 min-h-[400px]">
+             <h2 className="font-bold text-lg mb-4 text-slate-700">圧力変化グラフ (蒸気圧曲線)</h2>
+             <div className="h-[350px] w-full">
+               <ResponsiveContainer width="100%" height="100%">
+                 <LineChart data={graphData} margin={{ top: 20, right: 30, left: 0, bottom: 20 }}>
+                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                   <XAxis 
+                     dataKey="temp" 
+                     label={{ value: '温度 (℃)', position: 'bottom', offset: 0 }} 
+                     type="number" 
+                     domain={[0, 100]}
+                   />
+                   <YAxis 
+                     label={{ value: '圧力 (kPa)', angle: -90, position: 'insideLeft' }} 
+                     domain={[0, 'auto']}
+                   />
+                   <Tooltip 
+                     contentStyle={{ backgroundColor: 'rgba(255, 255, 255, 0.95)', borderRadius: '8px', border: '1px solid #e2e8f0' }}
+                     labelFormatter={(label) => `${label} ℃`}
+                   />
+                   <Legend verticalAlign="top" height={36}/>
+                   
+                   {/* Lines */}
+                   <Line type="monotone" dataKey="全圧" stroke="#3b82f6" strokeWidth={3} dot={false} activeDot={false} />
+                   <Line type="monotone" dataKey="窒素分圧" stroke="#22c55e" strokeWidth={2} strokeDasharray="5 5" dot={false} />
+                   <Line type="monotone" dataKey="水蒸気圧" stroke="#93c5fd" strokeWidth={2} strokeDasharray="3 3" dot={false} />
+                   
+                   {/* Reference Line for Saturation Curve (Theoretical max) */}
+                   <Line type="monotone" dataKey="飽和蒸気圧" stroke="#cbd5e1" strokeWidth={1} dot={false} name="飽和蒸気圧曲線" />
+
+                   {/* Current Point Marker */}
+                   <ReferenceDot x={currentState.temp} y={currentState.pTotal} r={6} fill="#ef4444" stroke="white" strokeWidth={2} />
+                   
+                   {/* Transition Point Marker (If visible) */}
+                   {saturationPoint && (
+                     <ReferenceDot 
+                       x={saturationPoint.temp} 
+                       y={saturationPoint['全圧']} 
+                       r={4} 
+                       fill="#f59e0b" 
+                       stroke="none"
+                       label={{ position: 'top',  value: '蒸発完了', fill: '#f59e0b', fontSize: 12 }} 
+                     />
+                   )}
+
+                 </LineChart>
+               </ResponsiveContainer>
+             </div>
+             <p className="text-xs text-slate-400 text-center mt-2">※アントワン式を用いた近似計算のため、厳密な実験値とは多少異なる場合があります。</p>
+          </div>
+
+          {/* Current Values Table */}
+          <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+            <h3 className="font-bold text-slate-700 mb-3">現在の状態 ({temperature}℃)</h3>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
+              <div className="p-3 bg-blue-50 rounded-lg">
+                <div className="text-xs text-blue-600 font-bold mb-1">全圧</div>
+                <div className="text-xl font-bold text-slate-800">{currentState.pTotal.toFixed(1)} <span className="text-sm font-normal text-slate-500">kPa</span></div>
+              </div>
+              <div className="p-3 bg-green-50 rounded-lg">
+                <div className="text-xs text-green-600 font-bold mb-1">窒素分圧</div>
+                <div className="text-lg font-bold text-slate-800">{currentState.pN2.toFixed(1)} <span className="text-sm font-normal text-slate-500">kPa</span></div>
+              </div>
+              <div className="p-3 bg-indigo-50 rounded-lg">
+                <div className="text-xs text-indigo-600 font-bold mb-1">水蒸気圧</div>
+                <div className="text-lg font-bold text-slate-800">{currentState.pH2O.toFixed(1)} <span className="text-sm font-normal text-slate-500">kPa</span></div>
+              </div>
+              <div className="p-3 bg-slate-50 rounded-lg">
+                <div className="text-xs text-slate-600 font-bold mb-1">飽和蒸気圧</div>
+                <div className="text-lg font-bold text-slate-800">{currentState.pSat.toFixed(1)} <span className="text-sm font-normal text-slate-500">kPa</span></div>
+              </div>
+            </div>
+            
+            <div className="mt-4 p-4 bg-yellow-50 rounded-lg border border-yellow-100 text-sm text-yellow-800 flex items-start gap-2">
+              <span className="font-bold shrink-0">解説:</span>
+              <div>
+                {currentState.isSaturated ? (
+                    <>
+                      現在の水蒸気圧は飽和蒸気圧に達しています。容器内には<strong>液体と気体が共存（気液平衡）</strong>しており、圧力は飽和蒸気圧曲線に従って急激に上昇します。窒素の圧力はシャルルの法則により緩やかに上昇しています。
+                    </>
+                ) : (
+                    <>
+                      全ての水が蒸発し、<strong>気体のみ</strong>の状態です。これ以上温度を上げても、水蒸気圧はボイル・シャルルの法則（理想気体）に従って緩やかに上昇するだけになり、飽和蒸気圧曲線からは外れます（グラフの折れ曲がり点以降の状態）。
+                    </>
+                )}
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </main>
+    </div>
+  );
+};
+
+export default VaporPressureSim;
